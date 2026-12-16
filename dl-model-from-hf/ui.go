@@ -56,7 +56,7 @@ func selectRepo(hits []ModelHit, summaries map[string][]string, auto bool) Model
 		return hits[0]
 	}
 
-	fmt.Printf("\n找到 %d 个仓库 (按下载量排序):\n", len(hits))
+	fmt.Printf("\n找到 %d 个仓库 (官方/知名组织置顶, 同档按下载量排序):\n", len(hits))
 	for i, h := range hits {
 		quants := summaries[h.ID]
 		qs := "-"
@@ -68,8 +68,9 @@ func selectRepo(hits []ModelHit, summaries map[string][]string, auto bool) Model
 			}
 		}
 		fmt.Printf("  [%2d] %-50s 下载:%-12s 点赞:%-6d 量化: %s\n",
-			i+1, h.ID, fmtCount(h.Downloads), h.Likes, qs)
+			i+1, repoLabel(h.ID), fmtCount(h.Downloads), h.Likes, qs)
 	}
+	fmt.Println("  注: ★官方 = 模型/工具官方组织的仓库, ★知名量化 = 知名第三方量化组织的仓库, 均已置顶")
 	fmt.Println()
 
 	for {

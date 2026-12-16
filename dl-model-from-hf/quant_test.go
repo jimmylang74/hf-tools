@@ -149,6 +149,56 @@ func TestGroupByQuantizationFlatLayout(t *testing.T) {
 	}
 }
 
+// TestFilterHitsByQuant 验证仓库级 -quant 过滤: 只保留量化摘要中含匹配标签的仓库。
+// 匹配语义与 groupMatchesQuant 一致 (不区分大小写, 子串匹配)。
+func TestFilterHitsByQuant(t *testing.T) {
+	hits := []ModelHit{
+		{ID: "ggml-org/Qwen3.8-Flash-Next-GGUF"},
+		{ID: "unsloth/Qwen3.8-Flash-Next-GGUF"},
+		{ID: "someone/no-quant-repo"},
+	}
+	summaries := map[string][]string{
+		"ggml-org/Qwen3.8-Flash-Next-GGUF": {"Q2_K", "IQ4_NL", "Q4_0", "Q8_0", "BF16"},
+		"unsloth/Qwen3.8-Flash-Next-GGUF":  {"IQ2_XS", "Q2_0", "IQ4_XS"},
+		// someone/no-quant-repo: 摘要为空 (获取失败或无量化文件), 过滤时不应保留
+	}
+
+	ids := func(hs []ModelHit) string {
+		parts := make([]string, len(hs))
+		for i, h := range hs {
+			parts[i] = h.ID
+		}
+		return strings.Join(parts, ",")
+	}
+
+	// -quant Q2: Q2_K/Q2_0/IQ2_XS 均匹配 (子串), 两个仓库都保留; 无量化仓库被排除
+	if got, want := ids(filterHitsByQuant(hits, summaries, "Q2")),
+		"ggml-org/Qwen3.8-Flash-Next-GGUF,unsloth/Qwen3.8-Flash-Next-GGUF"; got != want {
+		t.Errorf("-quant Q2 过滤结果 = %q, 期望 %q", got, want)
+	}
+
+	// -quant Q4: Q4_0/IQ4_NL/IQ4_XS 匹配; BF16/Q8_0 不影响
+	if got, want := ids(filterHitsByQuant(hits, summaries, "Q4")),
+		"ggml-org/Qwen3.8-Flash-Next-GGUF,unsloth/Qwen3.8-Flash-Next-GGUF"; got != want {
+		t.Errorf("-quant Q4 过滤结果 = %q, 期望 %q", got, want)
+	}
+
+	// 大小写不敏感
+	if got := len(filterHitsByQuant(hits, summaries, "q2_k")); got != 1 {
+		t.Errorf("-quant q2_k 应只匹配 ggml-org (Q2_K), got %d 个", got)
+	}
+
+	// -quant Q9: 无匹配 → 空
+	if got := len(filterHitsByQuant(hits, summaries, "Q9")); got != 0 {
+		t.Errorf("-quant Q9 无匹配应为空, got %d 个", got)
+	}
+
+	// quant 为空: 原样返回全部候选
+	if got := len(filterHitsByQuant(hits, summaries, "")); got != len(hits) {
+		t.Errorf("quant 为空应原样返回 %d 个候选, got %d 个", len(hits), got)
+	}
+}
+
 // TestQuantDirTagOf 验证路径目录分量的量化标签识别。
 func TestQuantDirTagOf(t *testing.T) {
 	cases := []struct {

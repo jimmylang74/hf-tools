@@ -149,14 +149,40 @@ func quantSortKey(tag string) int {
 	return n
 }
 
-// groupMatchesQuant 判断分组的量化标签是否匹配用户的 -quant 过滤条件
-// (不区分大小写, 子串匹配)。"其他文件"分组不匹配任何量化过滤条件。
+// quantLabelMatches 判断量化标签是否匹配用户的 -quant 过滤条件
+// (不区分大小写, 子串匹配)。仓库级过滤 (filterHitsByQuant) 与仓库内
+// 分组过滤 (groupMatchesQuant) 共用此逻辑, 保证两处语义一致。
+func quantLabelMatches(tag, quant string) bool {
+	return strings.Contains(strings.ToUpper(tag), strings.ToUpper(strings.TrimSpace(quant)))
+}
+
+// groupMatchesQuant 判断分组的量化标签是否匹配用户的 -quant 过滤条件。
+// "其他文件"分组不匹配任何量化过滤条件。
 func groupMatchesQuant(g QuantGroup, quant string) bool {
 	if g.Tag == otherGroupTag {
 		return false
 	}
-	q := strings.ToUpper(strings.TrimSpace(quant))
-	return strings.Contains(strings.ToUpper(g.Tag), q)
+	return quantLabelMatches(g.Tag, quant)
+}
+
+// filterHitsByQuant 仓库级 -quant 过滤: 只保留量化摘要中存在匹配标签的仓库
+// (不区分大小写, 子串匹配, 与 groupMatchesQuant 语义一致)。
+// 摘要为空的仓库 (文件列表获取失败, 或仓库中没有任何量化文件) 不保留。
+// quant 为空时原样返回 hits。
+func filterHitsByQuant(hits []ModelHit, summaries map[string][]string, quant string) []ModelHit {
+	if strings.TrimSpace(quant) == "" {
+		return hits
+	}
+	filtered := make([]ModelHit, 0, len(hits))
+	for _, h := range hits {
+		for _, tag := range summaries[h.ID] {
+			if quantLabelMatches(tag, quant) {
+				filtered = append(filtered, h)
+				break
+			}
+		}
+	}
+	return filtered
 }
 
 func fmtSize(n int64) string {

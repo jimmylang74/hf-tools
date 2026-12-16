@@ -36,9 +36,9 @@ go build -o dl-model-from-hf .
 | 参数 | 说明 | 默认值 |
 |------|------|--------|
 | `-model` | 要搜索的模型名称 (必填) | - |
-| `-quant` | 按量化级别过滤, 如 `Q4` 或 `Q4_K_M` | 空 (交互式选择) |
+| `-quant` | 按量化级别过滤, 如 `Q4` 或 `Q4_K_M`: 只保留含该量化的候选仓库, 且只下载匹配的量化文件 | 空 (交互式选择) |
 | `-o` | 模型保存目录 | `./downloads` |
-| `-limit` | 搜索结果返回的仓库数量上限 | `20` |
+| `-limit` | 候选仓库列表展示数量上限 (搜索内部至少拉取 100 条, 官方/知名组织仓库优先) | `20` |
 | `-token` | HF Access Token (下载受限模型时需要) | 环境变量 `HF_TOKEN` |
 | `-endpoint` | HF 地址, 镜像可改为 `https://hf-mirror.com` | `https://huggingface.co` |
 | `-yes` | 非交互模式: 自动选第一个仓库和全部量化文件 | `false` |
@@ -46,7 +46,7 @@ go build -o dl-model-from-hf .
 
 ### 交互模式流程
 
-1. 按 `-model` 关键词搜索 Hugging Face (按下载量排序)
+1. 按 `-model` 关键词搜索 Hugging Face (官方/知名组织仓库置顶, 同档按下载量排序; 指定 `-quant` 时只保留含匹配量化的仓库)
 2. 列出每个仓库包含的量化级别和总大小, 选择仓库
 3. 列出选定仓库的量化文件分组, 选择要下载的量化 (支持多选, 如输入 `1,3`)
 4. aria2c 分块并行下载, 实时显示进度
@@ -54,6 +54,7 @@ go build -o dl-model-from-hf .
 ## 说明
 
 - 量化识别基于文件名正则 (`Q2_K`、`Q4_K_M`、`IQ2_XXL`、`BF16`、`FP16` 等) 及路径目录分量 ("文件夹即量化" 布局); 根目录辅助文件 (mtp-*、mmproj-* 等) 归入单独的 "(其他文件)" 分组
+- 官方/知名组织仓库带 ★ 标记并置顶显示: `ggml-org`、`Qwen` 为 ★官方, `unsloth`、`bartowski`、`mradermacher` 为 ★知名量化; 组织表见 `hfapi.go` 的 `knownOrgs`, 可按需增删
 - 下载支持断点续传 (`--continue`), 重复运行会接着上次进度
 - 受限模型需设置 `HF_TOKEN` 环境变量或 `-token` 参数
 - 国内网络可加 `-endpoint https://hf-mirror.com` 使用镜像
@@ -96,3 +97,20 @@ go build -o dl-model-from-hf .
 - `quantTagsOf` 只统计真实量化目录, 仓库列表摘要不再凭空显示 Q4_0、BF16 等量化级别;
 - `ui.go` 的 `-quant` 过滤改为按分组量化标签整体匹配 (`groupMatchesQuant`), "(其他文件)" 分组不匹配任何量化过滤条件, 辅助文件不再因子串匹配完整路径被误选 (原 `filterByQuant` 全路径子串匹配已移除);
 - 单元测试见 `quant_test.go` (文件夹布局/平铺布局/目录分量识别), 并已用上述真实仓库验证。
+
+### BUG 2: ggml-org 等官方仓库不在候选列表中, 且无法按量化级别筛选仓库 (已修复)
+
+**现象**: 运行 `./dl-model-from-hf -model qwen3.8-flash-next` 时, 候选仓库列表 (默认 20 个) 中没有 `ggml-org/Qwen3.8-Flash-Next-GGUF`, 但该仓库实际提供 Q2_K 等 GGUF 量化, 可以正常下载。
+
+**根因**:
+
+1. 搜索按下载量降序 (`sort=downloads`) 且默认只取前 20 个 (`-limit` 默认 20)。`ggml-org` 仓库下载量约 7 万, 在该关键词下排第 45 位 (大量 abliterated/GSQ-RCO 等衍生仓库下载量被刷到数百万), 被 `-limit` 截断;
+2. `-quant` 只在选定仓库后过滤文件, 不参与候选仓库筛选, 用户无法在选仓库阶段就按量化级别缩小范围;
+3. 候选列表没有任何官方/权威标识, 用户难以判断哪些仓库可信。
+
+**修复说明**:
+
+- 搜索内部至少拉取 100 条候选 (`hfapi.go` 的 `minSearchFetch`), 排序截断后再展示 `-limit` 条, 官方仓库不再因下载量排名靠后被截掉;
+- 新增 `knownOrgs` 组织表 + `sortHitsByOrg`: `ggml-org`、`Qwen` (★官方) 与 `unsloth`、`bartowski`、`mradermacher` (★知名量化) 仓库置顶 (稳定排序, 同档内仍按下载量), 列表中以 ★ 标记并附图例说明 (`repoLabel`/`orgBadgeOf`);
+- `-quant` 增加仓库级过滤 (`quant.go` 的 `filterHitsByQuant`): 只保留量化摘要中含匹配标签的仓库 (不区分大小写、子串匹配, 与仓库内文件过滤 `groupMatchesQuant` 共用 `quantLabelMatches`, 语义一致); 摘要为空 (获取失败或无量化文件) 的仓库不保留; 无匹配仓库时报错并提示增大 `-limit`;
+- 单元测试见 `hfapi_test.go` (置顶排序/组织标记) 与 `quant_test.go` (仓库级量化过滤)。

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -86,6 +87,69 @@ func (c *hfClient) searchModels(query string, limit int) ([]ModelHit, error) {
 		return nil, err
 	}
 	return hits, nil
+}
+
+// minSearchFetch 是搜索 API 拉取候选仓库的最小数量。
+// 官方/知名组织的仓库可能下载量排名靠后 (如 ggml-org 被大量衍生仓库挤到后面),
+// 先拉取足够多的候选, 经官方置顶排序后再按 -limit 截断, 避免它们被 -limit 截掉。
+const minSearchFetch = 100
+
+// knownOrgs 是官方/知名组织表: badge 为候选列表中的标记, rank 为排序优先级
+// (越小越靠前, 同档内保持下载量顺序)。需要调整组织范围时改这张表即可。
+var knownOrgs = map[string]struct {
+	badge string
+	rank  int
+}{
+	"ggml-org":     {"★官方", 0},    // llama.cpp 团队官方 GGUF 组织
+	"qwen":         {"★官方", 1},    // 模型官方作者
+	"unsloth":      {"★知名量化", 10}, // 知名第三方量化组织
+	"bartowski":    {"★知名量化", 11},
+	"mradermacher": {"★知名量化", 12},
+}
+
+// unknownOrgRank 是未知组织的排序档位 (排在所有已知组织之后)。
+const unknownOrgRank = 100
+
+// orgOf 从仓库 ID 中取出组织名 ("/" 之前的部分, 如 "ggml-org")。
+func orgOf(repoID string) string {
+	if i := strings.IndexByte(repoID, '/'); i >= 0 {
+		return repoID[:i]
+	}
+	return repoID
+}
+
+// orgBadgeOf 返回已知组织的标记 ("★官方" / "★知名量化"), 未知组织返回空串。
+// 组织名大小写不敏感。
+func orgBadgeOf(repoID string) string {
+	if info, ok := knownOrgs[strings.ToLower(orgOf(repoID))]; ok {
+		return info.badge
+	}
+	return ""
+}
+
+// orgRankOf 返回仓库所属组织的排序档位 (越小越靠前), 未知组织为 unknownOrgRank。
+func orgRankOf(repoID string) int {
+	if info, ok := knownOrgs[strings.ToLower(orgOf(repoID))]; ok {
+		return info.rank
+	}
+	return unknownOrgRank
+}
+
+// sortHitsByOrg 把官方/知名组织的仓库排到候选列表最前面。
+// 使用稳定排序: 同档内保持原有 (下载量降序) 顺序。
+func sortHitsByOrg(hits []ModelHit) {
+	sort.SliceStable(hits, func(i, j int) bool {
+		return orgRankOf(hits[i].ID) < orgRankOf(hits[j].ID)
+	})
+}
+
+// repoLabel 返回 "仓库ID 标记" 字符串, 如 "ggml-org/xxx ★官方";
+// 未知组织则原样返回仓库 ID。
+func repoLabel(repoID string) string {
+	if badge := orgBadgeOf(repoID); badge != "" {
+		return repoID + " " + badge
+	}
+	return repoID
 }
 
 // listFiles 列出仓库 main 分支下的全部文件 (递归遍历子目录)。
