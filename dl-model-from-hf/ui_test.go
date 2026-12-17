@@ -31,3 +31,21 @@ func TestColoredRepoLabel(t *testing.T) {
 		t.Errorf("关闭颜色后 coloredRepoLabel 应与 repoLabel 一致, got %q, 期望 %q", got, want)
 	}
 }
+
+// TestPadDisplay 验证按终端显示宽度填充: CJK 全角字符按 2 列计。
+func TestPadDisplay(t *testing.T) {
+	cases := []struct {
+		in, want string
+	}{
+		{"MoE", "MoE "},
+		{"稠密", "稠密"},
+		{"-", "-   "},
+		{"8B", "8B  "},
+		{"Qwen3-8B", "Qwen3-8B"}, // 超过宽度, 原样返回
+	}
+	for _, c := range cases {
+		if got := padDisplay(c.in, 4); got != c.want {
+			t.Errorf("padDisplay(%q, 4) = %q, 期望 %q", c.in, got, c.want)
+		}
+	}
+}

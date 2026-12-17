@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-const version = "0.2.0"
+const version = "0.3.0"
 
 var (
 	flagModel    = flag.String("model", "", "要搜索的模型名称, 例如 Qwen3-8B (必填)")

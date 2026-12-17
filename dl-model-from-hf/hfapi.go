@@ -7,7 +7,9 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -21,6 +23,16 @@ type ModelHit struct {
 	Downloads int      `json:"downloads"`
 	Tags      []string `json:"tags"`
 	GGUF      bool     `json:"gguf"`
+
+	// Safetensors 是搜索 API expand[]=safetensors 带出的元数据;
+	// GGUF 仓库没有该字段 (为 null), 模型规模需回退到仓库名解析。
+	Safetensors *SafetensorsInfo `json:"safetensors"`
+}
+
+// SafetensorsInfo 是搜索 API 返回的 safetensors 元数据。
+// Total 为模型总参数量 (MoE 模型也是总参数, 不是激活参数)。
+type SafetensorsInfo struct {
+	Total int64 `json:"total"`
 }
 
 // FileEntry 是 /api/models/<repo>/tree/main 返回的单个文件。
@@ -80,9 +92,12 @@ func (c *hfClient) get(path string, out interface{}) error {
 // searchModels 调用 HF 搜索 API, 按下载量降序返回。
 func (c *hfClient) searchModels(query string, limit int) ([]ModelHit, error) {
 	var hits []ModelHit
+	// expand[]=safetensors 让每条结果带出 safetensors 元数据 (total 为总参数量),
+	// 用于显示模型规模; GGUF 仓库没有该字段, 由仓库名解析兜底。
 	path := "/api/models?search=" + url.QueryEscape(query) +
 		"&limit=" + fmt.Sprintf("%d", limit) +
-		"&sort=downloads&direction=-1"
+		"&sort=downloads&direction=-1" +
+		"&expand[]=safetensors"
 	if err := c.get(path, &hits); err != nil {
 		return nil, err
 	}
@@ -150,6 +165,57 @@ func repoLabel(repoID string) string {
 		return repoID + " " + badge
 	}
 	return repoID
+}
+
+// modelSizeRe 匹配仓库名中的参数规模: 数字+B, 前后需有分隔符或首尾。
+// 前后限定可避免误匹配版本号 ("Llama-3.1") 和 MoE 激活参数后缀
+// ("Qwen3-30B-A3B" 取 30B 而非 3B)。
+var modelSizeRe = regexp.MustCompile(`(?i)(?:^|[-_/.])(\d+(?:\.\d+)?)B(?:$|[-_/.])`)
+
+// modelSizeOf 从仓库 ID 中提取模型参数规模 (如 "8B"、"0.5B"、"235B");
+// 无法识别时返回空串。
+func modelSizeOf(repoID string) string {
+	m := modelSizeRe.FindStringSubmatch(repoID)
+	if m == nil {
+		return ""
+	}
+	return m[1] + "B"
+}
+
+// moeNameRe 匹配仓库名中的 MoE 命名特征: 字面 MoE、激活参数记法
+// (A\d+B, 如 Qwen3-30B-A3B)、专家记法 (8x7B 如 Mixtral; 16E 如 Llama-4)。
+var moeNameRe = regexp.MustCompile(`(?i)(?:^|[-_/.])(?:MoE|A\d+(?:\.\d+)?B|\d+x\d+B|\d+E)(?:$|[-_/.])`)
+
+// modelTypeOf 根据仓库名中的命名特征判断模型架构类型:
+// 匹配 MoE 特征返回 "MoE"; 能识别参数规模且无 MoE 特征返回 "稠密";
+// 其余返回空串 (未知)。
+func modelTypeOf(repoID string) string {
+	if moeNameRe.MatchString(repoID) {
+		return "MoE"
+	}
+	if modelSizeOf(repoID) != "" {
+		return "稠密"
+	}
+	return ""
+}
+
+// paramSizeOf 返回模型参数规模: 优先取搜索 API safetensors 元数据中的总参数量
+// (safetensors 仓库精确, MoE 模型为总参数而非激活参数); GGUF 仓库没有该字段,
+// 回退到仓库名解析。
+func paramSizeOf(h ModelHit) string {
+	if h.Safetensors != nil && h.Safetensors.Total > 0 {
+		return formatParamCount(h.Safetensors.Total)
+	}
+	return modelSizeOf(h.ID)
+}
+
+// formatParamCount 将参数量格式化为 "B" (十亿) 单位, 最多保留两位小数并去除末尾的 0:
+// 8190735360 → "8.19B", 235000000000 → "235B", 500000000 → "0.5B"。
+func formatParamCount(n int64) string {
+	s := strconv.FormatFloat(float64(n)/1e9, 'f', 2, 64)
+	s = strings.TrimRight(s, "0")
+	s = strings.TrimSuffix(s, ".")
+	return s + "B"
 }
 
 // listFiles 列出仓库 main 分支下的全部文件 (递归遍历子目录)。

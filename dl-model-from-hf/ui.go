@@ -11,13 +11,16 @@ import (
 
 var stdinReader = bufio.NewReader(os.Stdin)
 
-// ANSI 终端颜色: ★官方 用红色、★知名量化 用绿色, 在候选列表中醒目标识。
+// ANSI 终端颜色: ★官方 用红色、★知名量化 用绿色, 模型规模用蓝色、模型类型用黄色,
+// 在候选列表中醒目标识。
 // 仅当 stdout 是终端且未设置 NO_COLOR 环境变量时启用,
 // 避免管道/重定向输出和测试断言被转义字符污染。
 const (
-	ansiRed   = "\033[31m"
-	ansiGreen = "\033[32m"
-	ansiReset = "\033[0m"
+	ansiRed    = "\033[31m"
+	ansiGreen  = "\033[32m"
+	ansiYellow = "\033[33m"
+	ansiBlue   = "\033[34m"
+	ansiReset  = "\033[0m"
 )
 
 var colorEnabled = detectColor()
@@ -36,6 +39,34 @@ func colorize(color, s string) string {
 		return s
 	}
 	return color + s + ansiReset
+}
+
+// displayWidth 返回 s 的终端显示宽度: CJK 全角字符按 2 列计, 其余按 1 列计。
+// Go 的 fmt 宽度填充按 rune 计数, "稠密" (2 个 rune 占 4 列) 会导致列错位,
+// 因此含 CJK 的单元格需要按显示宽度自行填充。
+func displayWidth(s string) int {
+	w := 0
+	for _, r := range s {
+		switch {
+		case r >= 0x2E80 && r <= 0x9FFF, // CJK 部首/康熙部首/CJK 统一表意文字
+			r >= 0xF900 && r <= 0xFAFF,   // CJK 兼容表意文字
+			r >= 0xFF00 && r <= 0xFF60,   // 全角字符
+			r >= 0xFFE0 && r <= 0xFFE6,   // 全角符号
+			r >= 0x20000 && r <= 0x2FA1F: // CJK 扩展 B 及以上
+			w += 2
+		default:
+			w++
+		}
+	}
+	return w
+}
+
+// padDisplay 用空格将 s 填充到目标显示宽度。
+func padDisplay(s string, width int) string {
+	if w := displayWidth(s); w < width {
+		return s + strings.Repeat(" ", width-w)
+	}
+	return s
 }
 
 // badgeColorOf 返回组织标记的显示颜色: ★官方 红色, ★知名量化 绿色。
@@ -130,10 +161,23 @@ func selectRepo(hits []ModelHit, summaries map[string][]string, auto bool) Model
 		if badge := coloredBadgeOf(h.ID); badge != "" {
 			label += " " + badge
 		}
-		fmt.Printf("  [%2d] %s 下载:%-12s 点赞:%-6d 量化: %s\n",
-			i+1, label, fmtCount(h.Downloads), h.Likes, qs)
+		// 规模 (蓝色) / 类型 (黄色): 规模优先取 API safetensors 元数据, 无则按仓库名解析;
+		// 类型按仓库名命名特征判断。纯文本先按显示宽度填充再着色, 保证各列对齐。
+		size := paramSizeOf(h)
+		if size == "" {
+			size = "-"
+		}
+		typ := modelTypeOf(h.ID)
+		if typ == "" {
+			typ = "-"
+		}
+		fmt.Printf("  [%2d] %s 下载:%-12s 点赞:%-6d 规模:%s 类型:%s 量化: %s\n",
+			i+1, label, fmtCount(h.Downloads), h.Likes,
+			colorize(ansiBlue, padDisplay(size, 6)),
+			colorize(ansiYellow, padDisplay(typ, 4)),
+			qs)
 	}
-	fmt.Printf("  注: %s = 模型/工具官方组织的仓库, %s = 知名第三方量化组织的仓库, 均已置顶\n",
+	fmt.Printf("  注: %s = 模型/工具官方组织的仓库, %s = 知名第三方量化组织的仓库, 均已置顶; 规模/类型 由 API 元数据或仓库名解析, 无法识别时显示 -\n",
 		colorize(ansiRed, "★官方"), colorize(ansiGreen, "★知名量化"))
 	fmt.Println()
 

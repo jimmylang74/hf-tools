@@ -65,6 +65,76 @@ func TestOrgBadgeOf(t *testing.T) {
 	}
 }
 
+// TestModelSizeOf 验证从仓库名解析模型参数规模。
+func TestModelSizeOf(t *testing.T) {
+	cases := []struct {
+		id   string
+		want string
+	}{
+		{"ggml-org/Qwen3-8B-GGUF", "8B"},
+		{"Qwen/Qwen2.5-0.5B-Instruct-GGUF", "0.5B"},
+		{"unsloth/Qwen3-30B-A3B-GGUF", "30B"}, // MoE 取总参数, 不误匹配激活参数后缀
+		{"bartowski/Llama-3.1-8B-GGUF", "8B"}, // 不误匹配版本号
+		{"Qwen/Qwen3-235B-A22B", "235B"},
+		{"TheBloke/llama-2-7b-chat-GGUF", "7B"}, // 大小写不敏感
+		{"microsoft/Phi-4-mini-instruct", ""},   // 无规模信息, 不误匹配版本号
+		{"Hunyuan-A13B-Instruct", ""},           // A 前缀为激活参数, 非总规模
+		{"someone/random-repo", ""},
+	}
+	for _, c := range cases {
+		if got := modelSizeOf(c.id); got != c.want {
+			t.Errorf("modelSizeOf(%q) = %q, 期望 %q", c.id, got, c.want)
+		}
+	}
+}
+
+// TestModelTypeOf 验证 MoE/稠密 类型判断。
+func TestModelTypeOf(t *testing.T) {
+	cases := []struct {
+		id   string
+		want string
+	}{
+		{"unsloth/Qwen3-30B-A3B-GGUF", "MoE"}, // 激活参数记法
+		{"ggml-org/Qwen3-235B-A22B-GGUF", "MoE"},
+		{"Qwen/Qwen1.5-MoE-A2.7B", "MoE"},                    // 字面 MoE + 激活参数
+		{"bartowski/Mixtral-8x7B-Instruct-v0.1-GGUF", "MoE"}, // 专家记法
+		{"unsloth/Llama-4-Scout-17B-16E-GGUF", "MoE"},        // 专家数记法
+		{"ggml-org/Qwen3-8B-GGUF", "稠密"},
+		{"Qwen/Qwen2.5-0.5B-Instruct-GGUF", "稠密"},
+		{"microsoft/Phi-4-mini-instruct", ""}, // 规模未知 → 类型未知
+		{"someone/random-repo", ""},
+	}
+	for _, c := range cases {
+		if got := modelTypeOf(c.id); got != c.want {
+			t.Errorf("modelTypeOf(%q) = %q, 期望 %q", c.id, got, c.want)
+		}
+	}
+}
+
+// TestParamSizeOf 验证模型规模优先取 API safetensors 元数据, 缺失时回退仓库名解析。
+func TestParamSizeOf(t *testing.T) {
+	// safetensors 仓库: API 元数据优先 (总参数量)
+	h := ModelHit{ID: "Qwen/Qwen3-8B", Safetensors: &SafetensorsInfo{Total: 8190735360}}
+	if got, want := paramSizeOf(h), "8.19B"; got != want {
+		t.Errorf("paramSizeOf = %q, 期望 %q", got, want)
+	}
+	// MoE 模型: total 为总参数而非激活参数
+	h = ModelHit{ID: "Qwen/Qwen3-30B-A3B", Safetensors: &SafetensorsInfo{Total: 30532122624}}
+	if got, want := paramSizeOf(h), "30.53B"; got != want {
+		t.Errorf("paramSizeOf = %q, 期望 %q", got, want)
+	}
+	// GGUF 仓库: 无 safetensors → 回退仓库名解析
+	h = ModelHit{ID: "ggml-org/Qwen3-8B-GGUF"}
+	if got, want := paramSizeOf(h), "8B"; got != want {
+		t.Errorf("paramSizeOf = %q, 期望 %q", got, want)
+	}
+	// 均无法识别 → 空串
+	h = ModelHit{ID: "someone/random-repo"}
+	if got := paramSizeOf(h); got != "" {
+		t.Errorf("paramSizeOf = %q, 期望空串", got)
+	}
+}
+
 // TestListFilesRecursive 验证递归列出子目录内文件 (真实 API)。
 func TestListFilesRecursive(t *testing.T) {
 	c := newHFClient("https://huggingface.co", "")
