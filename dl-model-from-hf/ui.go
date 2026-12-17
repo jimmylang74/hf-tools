@@ -11,6 +11,63 @@ import (
 
 var stdinReader = bufio.NewReader(os.Stdin)
 
+// ANSI 终端颜色: ★官方 用红色、★知名量化 用绿色, 在候选列表中醒目标识。
+// 仅当 stdout 是终端且未设置 NO_COLOR 环境变量时启用,
+// 避免管道/重定向输出和测试断言被转义字符污染。
+const (
+	ansiRed   = "\033[31m"
+	ansiGreen = "\033[32m"
+	ansiReset = "\033[0m"
+)
+
+var colorEnabled = detectColor()
+
+func detectColor() bool {
+	if os.Getenv("NO_COLOR") != "" {
+		return false
+	}
+	fi, err := os.Stdout.Stat()
+	return err == nil && fi.Mode()&os.ModeCharDevice != 0
+}
+
+// colorize 用 ANSI 颜色码包裹 s; 未启用颜色时原样返回。
+func colorize(color, s string) string {
+	if !colorEnabled || color == "" {
+		return s
+	}
+	return color + s + ansiReset
+}
+
+// badgeColorOf 返回组织标记的显示颜色: ★官方 红色, ★知名量化 绿色。
+// 需要调换配色时改这里即可。
+func badgeColorOf(badge string) string {
+	switch badge {
+	case "★官方":
+		return ansiRed
+	case "★知名量化":
+		return ansiGreen
+	}
+	return ""
+}
+
+// coloredBadgeOf 返回带色的组织标记; 未知组织返回空串。
+func coloredBadgeOf(repoID string) string {
+	badge := orgBadgeOf(repoID)
+	if badge == "" {
+		return ""
+	}
+	return colorize(badgeColorOf(badge), badge)
+}
+
+// coloredRepoLabel 是 repoLabel 的带色版本: 标记部分按 badgeColorOf 着色。
+func coloredRepoLabel(repoID string) string {
+	badge := coloredBadgeOf(repoID)
+	if badge == "" {
+		return repoID
+	}
+	return repoID + " " + badge
+}
+
 // warnIfNotUbuntu 检查系统是否为 Ubuntu, 不是则提示 (目前仅支持 Ubuntu)。
 func warnIfNotUbuntu() {
 	data, err := os.ReadFile("/etc/os-release")
@@ -67,10 +124,17 @@ func selectRepo(hits []ModelHit, summaries map[string][]string, auto bool) Model
 				qs = strings.Join(quants, ", ")
 			}
 		}
-		fmt.Printf("  [%2d] %-50s 下载:%-12s 点赞:%-6d 量化: %s\n",
-			i+1, repoLabel(h.ID), fmtCount(h.Downloads), h.Likes, qs)
+		// 仓库 ID 先单独补齐宽度再拼接带色标记:
+		// ANSI 转义码也计入 %-50s 的宽度, 直接整体填充会导致带色行列错位。
+		label := fmt.Sprintf("%-50s", h.ID)
+		if badge := coloredBadgeOf(h.ID); badge != "" {
+			label += " " + badge
+		}
+		fmt.Printf("  [%2d] %s 下载:%-12s 点赞:%-6d 量化: %s\n",
+			i+1, label, fmtCount(h.Downloads), h.Likes, qs)
 	}
-	fmt.Println("  注: ★官方 = 模型/工具官方组织的仓库, ★知名量化 = 知名第三方量化组织的仓库, 均已置顶")
+	fmt.Printf("  注: %s = 模型/工具官方组织的仓库, %s = 知名第三方量化组织的仓库, 均已置顶\n",
+		colorize(ansiRed, "★官方"), colorize(ansiGreen, "★知名量化"))
 	fmt.Println()
 
 	for {

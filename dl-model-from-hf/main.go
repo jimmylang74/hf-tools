@@ -84,7 +84,7 @@ func main() {
 
 	pick := selectRepo(hits, quantSummary, *flagYes)
 
-	fmt.Printf("\n已选择仓库: %s\n", repoLabel(pick.ID))
+	fmt.Printf("\n已选择仓库: %s\n", coloredRepoLabel(pick.ID))
 	files, err := client.listFiles(pick.ID)
 	if err != nil {
 		fatal("获取文件列表失败: %v", err)

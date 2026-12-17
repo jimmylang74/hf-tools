@@ -55,6 +55,7 @@ go build -o dl-model-from-hf .
 
 - 量化识别基于文件名正则 (`Q2_K`、`Q4_K_M`、`IQ2_XXL`、`BF16`、`FP16` 等) 及路径目录分量 ("文件夹即量化" 布局); 根目录辅助文件 (mtp-*、mmproj-* 等) 归入单独的 "(其他文件)" 分组
 - 官方/知名组织仓库带 ★ 标记并置顶显示: `ggml-org`、`Qwen` 为 ★官方, `unsloth`、`bartowski`、`mradermacher` 为 ★知名量化; 组织表见 `hfapi.go` 的 `knownOrgs`, 可按需增删
+- ★标记带颜色显示以便区分: ★官方 红色, ★知名量化 绿色 (仅在输出到终端时启用, 设置 `NO_COLOR` 环境变量可关闭; 配色见 `ui.go` 的 `badgeColorOf`)
 - 下载支持断点续传 (`--continue`), 重复运行会接着上次进度
 - 受限模型需设置 `HF_TOKEN` 环境变量或 `-token` 参数
 - 国内网络可加 `-endpoint https://hf-mirror.com` 使用镜像
