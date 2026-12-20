@@ -169,7 +169,7 @@ func TestVerifyAllPass(t *testing.T) {
 		lfsEntry("model-Q4_K_M.gguf", int64(len(content)), helloSHA256),
 		plainEntry("Q8_0/README.md", int64(len(content)), helloGitBlobSHA1),
 	}
-	if err := verifyAll(files, dir); err != nil {
+	if err := verifyAll(files, dir, ""); err != nil {
 		t.Errorf("校验值一致时应通过, got: %v", err)
 	}
 }
@@ -195,7 +195,7 @@ func TestVerifyAllFail(t *testing.T) {
 		lfsEntry("short.gguf", int64(len(content))+100, helloSHA256),
 		lfsEntry("missing.gguf", int64(len(content)), helloSHA256),
 	}
-	err := verifyAll(files, dir)
+	err := verifyAll(files, dir, "./dl-model-from-hf -yes")
 	if err == nil {
 		t.Fatal("校验失败时应返回错误")
 	}
@@ -205,13 +205,53 @@ func TestVerifyAllFail(t *testing.T) {
 			t.Errorf("错误信息应包含失败文件 %q: %s", name, msg)
 		}
 	}
+	// 不自动删除文件: 损坏文件仍保留在磁盘上, 由用户判断是否删除
+	for _, name := range []string{"corrupt.gguf", "short.gguf"} {
+		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
+			t.Errorf("不应自动删除文件: %s 被删除了", name)
+		}
+	}
+	// 错误信息应给出删除命令与重新运行命令; 删除命令只列出实际存在的文件
+	// (missing.gguf 本来就不存在, 无需删除)
+	rmLine := ""
+	for _, line := range strings.Split(msg, "\n") {
+		if strings.Contains(line, "rm -f") {
+			rmLine = line
+		}
+	}
+	if !strings.Contains(rmLine, "corrupt.gguf") || !strings.Contains(rmLine, "short.gguf") {
+		t.Errorf("删除命令应包含损坏文件: %q", rmLine)
+	}
+	if strings.Contains(rmLine, "missing.gguf") {
+		t.Errorf("删除命令不应包含不存在的文件: %q", rmLine)
+	}
+	if !strings.Contains(msg, "./dl-model-from-hf -yes") {
+		t.Errorf("错误信息应包含重新运行命令: %s", msg)
+	}
 
 	// 无校验值的文件: 跳过, 不算失败
 	skipDir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(skipDir, "x.bin"), content, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := verifyAll([]FileEntry{{Type: "file", Path: "x.bin", Size: int64(len(content))}}, skipDir); err != nil {
+	if err := verifyAll([]FileEntry{{Type: "file", Path: "x.bin", Size: int64(len(content))}}, skipDir, ""); err != nil {
 		t.Errorf("无校验值应跳过而非失败, got: %v", err)
+	}
+}
+
+// TestShellQuote 验证命令行引号: 安全字符原样返回, 特殊字符单引号包裹,
+// 内部单引号按 shell 惯例转义。
+func TestShellQuote(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{"", "''"},
+		{"/tmp/x/model-Q4_K_M.gguf", "/tmp/x/model-Q4_K_M.gguf"},
+		{"has space.gguf", "'has space.gguf'"},
+		{"it's.gguf", `'it'\''s.gguf'`},
+		{"a;b.gguf", "'a;b.gguf'"},
+	}
+	for _, c := range cases {
+		if got := shellQuote(c.in); got != c.want {
+			t.Errorf("shellQuote(%q) = %q, 期望 %q", c.in, got, c.want)
+		}
 	}
 }

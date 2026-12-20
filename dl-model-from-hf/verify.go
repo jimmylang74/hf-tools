@@ -4,6 +4,7 @@ import (
 	"crypto/sha1"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -40,9 +41,11 @@ func checksumOf(f FileEntry) (algo, want string) {
 
 // verifyAll 下载完成后逐个校验文件完整性: 计算本地文件的校验值,
 // 与服务器 (tree API) 提供的值比对, 见 checksumOf。
-// 每个文件打印一行结果; 全部通过返回 nil, 有失败时返回汇总错误
-// (明细已逐条打印, 调用方只需将错误报出)。
-func verifyAll(files []FileEntry, outDir string) error {
+// 每个文件打印一行结果; 全部通过返回 nil。
+// 有失败时: 不自动删除文件 (模型文件可能有几十 GB, 是否删除由用户判断),
+// 返回的汇总错误中包含失败文件列表、删除命令与重新运行命令
+// (rerunCmd 由调用方按当前参数重建), 调用方只需将错误报出。
+func verifyAll(files []FileEntry, outDir, rerunCmd string) error {
 	fmt.Printf("\n开始校验 %d 个文件的完整性...\n", len(files))
 
 	var failed []string
@@ -91,11 +94,59 @@ func verifyAll(files []FileEntry, outDir string) error {
 	}
 
 	if len(failed) > 0 {
-		return fmt.Errorf("%d 个文件完整性校验失败: %s (请删除对应文件后重新运行, 以重新下载)",
-			len(failed), strings.Join(failed, ", "))
+		// 不自动删除文件: 模型文件可能有几十 GB, 贸然删除代价大, 由用户
+		// 自行判断; 只给出删除命令 (仅列出实际存在的文件) 与重新运行命令。
+		var targets []string
+		for _, rel := range failed {
+			local := absPath(filepath.Join(outDir, safeOutName(rel)))
+			if _, err := os.Stat(local); err == nil {
+				targets = append(targets, local)
+			}
+		}
+
+		var msg strings.Builder
+		fmt.Fprintf(&msg, "%d 个文件完整性校验失败: %s", len(failed), strings.Join(failed, ", "))
+		if len(targets) > 0 {
+			fmt.Fprintf(&msg, "\n删除命令 (请确认后执行): %s", rmCommandOf(targets))
+		}
+		if rerunCmd != "" {
+			fmt.Fprintf(&msg, "\n删除后重新运行以断点续传重新下载: %s", rerunCmd)
+		}
+		return errors.New(msg.String())
 	}
 	fmt.Println("全部文件完整性校验通过。")
 	return nil
+}
+
+// rmCommandOf 生成删除文件的完整命令行: rm -f <绝对路径...>, 含特殊字符时加引号。
+func rmCommandOf(paths []string) string {
+	quoted := make([]string, len(paths))
+	for i, p := range paths {
+		quoted[i] = shellQuote(p)
+	}
+	return "rm -f " + strings.Join(quoted, " ")
+}
+
+// shellQuote 给 shell 命令行的单个参数加引号: 仅含安全字符 (字母/数字与
+// ._/=-:+,@% 等) 时原样返回, 否则整体用单引号包裹, 其中出现的单引号
+// 按 shell 惯例转义。
+func shellQuote(s string) string {
+	if s == "" {
+		return "''"
+	}
+	safe := true
+	for _, r := range s {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') ||
+			strings.ContainsRune("._/-=:+,@%", r) {
+			continue
+		}
+		safe = false
+		break
+	}
+	if safe {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 // sha256File 流式计算文件内容的 SHA256, 返回小写十六进制。

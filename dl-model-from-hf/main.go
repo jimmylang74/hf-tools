@@ -4,10 +4,11 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 )
 
-const version = "0.4.0"
+const version = "0.5.0"
 
 var (
 	flagModel    = flag.String("model", "", "要搜索的模型名称, 例如 Qwen3-8B (与 -repo / -file 内嵌仓库三选一, 优先级最低)")
@@ -162,8 +163,9 @@ func main() {
 			fatal("下载失败: %v", err)
 		}
 
-		// 下载完成后逐个校验文件与服务器校验值, 保证完整性
-		if err := verifyAll(selected, *flagOutDir); err != nil {
+		// 下载完成后逐个校验文件与服务器校验值, 保证完整性;
+		// 校验失败时给出删除命令与重新运行命令, 是否删除由用户判断
+		if err := verifyAll(selected, *flagOutDir, rerunCommand()); err != nil {
 			fatal("%v", err)
 		}
 
@@ -175,6 +177,40 @@ func main() {
 			len(selected), float64(total)/1024/1024/1024, absPath(*flagOutDir))
 		return
 	}
+}
+
+// rerunCommand 按当前命令行参数重建一条可重新运行的命令, 用于校验失败提示
+// (aria2c 始终开启断点续传, 重新运行即自动续传未完成文件、重下被删除的损坏文件)。
+// 保留除 -token 外的全部参数; 使用过 -token 时以注释形式提示自行附加
+// (令牌属敏感信息, 不回显)。
+func rerunCommand() string {
+	args := []string{shellQuote(os.Args[0])}
+	add := func(flag, value string) {
+		if value != "" {
+			args = append(args, flag, shellQuote(value))
+		}
+	}
+	add("-model", *flagModel)
+	add("-repo", *flagRepo)
+	add("-quant", *flagQuant)
+	add("-file", *flagFile)
+	if *flagOutDir != "./downloads" {
+		add("-o", *flagOutDir)
+	}
+	if *flagLimit != 20 {
+		args = append(args, "-limit", strconv.Itoa(*flagLimit))
+	}
+	if *flagEndpoint != "https://huggingface.co" {
+		add("-endpoint", *flagEndpoint)
+	}
+	if *flagYes {
+		args = append(args, "-yes")
+	}
+	cmd := strings.Join(args, " ")
+	if *flagToken != "" {
+		cmd += "  # 本次运行使用了 -token, 请自行附加 (敏感信息不回显)"
+	}
+	return cmd
 }
 
 func fatal(format string, args ...interface{}) {
