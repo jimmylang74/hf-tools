@@ -1,4 +1,5 @@
 # 编译产物
+bin/
 dl-model-from-hf/dl-model-from-hf
 model-check/model-check
 
