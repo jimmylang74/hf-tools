@@ -1,0 +1,8 @@
+# 编译产物
+dl-model-from-hf/dl-model-from-hf
+model-check/model-check
+
+# 下载的模型文件（体积大，不入库）
+dl-model-from-hf/downloads/
+*.gguf
+*.safetensors
