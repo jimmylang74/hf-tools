@@ -41,8 +41,13 @@ type FileEntry struct {
 	Type string `json:"type"`
 	Path string `json:"path"`
 	Size int64  `json:"size"`
-	LFS  *struct {
+	// OID 是 git 对象 ID: 普通文件为文件内容的 blob SHA1 (可用于完整性校验);
+	// LFS 文件为 LFS 指针文件的 SHA1 (不是实际内容的 SHA1, 校验须用 LFS.OID)。
+	OID string `json:"oid"`
+	LFS *struct {
 		Size int64 `json:"size"`
+		// OID 是 LFS 文件实际内容的 SHA256 校验值。
+		OID string `json:"oid"`
 	} `json:"lfs"`
 }
 

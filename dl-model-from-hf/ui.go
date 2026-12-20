@@ -207,8 +207,11 @@ func groupLabel(g QuantGroup) string {
 	return g.Tag
 }
 
-// selectFiles 交互式选择量化文件; 支持编号、q、全部 (a) 以及量化标签名。
-func selectFiles(groups []QuantGroup, quantFilter string, auto bool) []FileEntry {
+// selectFiles 交互式选择量化文件; 支持编号、q、全部 (a)、返回上一级 (b)
+// 以及量化标签名。
+// 返回 (选中的文件, 是否请求返回上一级仓库列表): 用户在文件选择阶段输入
+// b/back 时返回 (nil, true), 由调用方回到仓库选择菜单。
+func selectFiles(groups []QuantGroup, quantFilter string, auto bool) ([]FileEntry, bool) {
 	if quantFilter != "" {
 		// 按分组整体匹配量化标签 (子串、不区分大小写):
 		// 文件夹即量化布局下, 根目录辅助文件所在的"其他文件"分组不会匹配,
@@ -225,17 +228,19 @@ func selectFiles(groups []QuantGroup, quantFilter string, auto bool) []FileEntry
 				for _, f := range files {
 					fmt.Printf("  %s (%s)\n", f.Path, fmtSize(f.Size))
 				}
-				fmt.Print("确认下载全部? [Y/n/q]: ")
+				fmt.Print("确认下载全部? [Y/n/b/q]: ")
 				switch strings.ToLower(readLine()) {
 				case "q", "quit":
 					fmt.Println("已取消。")
 					os.Exit(0)
+				case "b", "back":
+					return nil, true
 				case "n", "no":
 					fmt.Println("已取消。")
 					os.Exit(0)
 				}
 			}
-			return files
+			return files, false
 		}
 		// 没有匹配的文件: 列出可用的量化级别供用户参考
 		available := groupLabels(groups)
@@ -246,7 +251,7 @@ func selectFiles(groups []QuantGroup, quantFilter string, auto bool) []FileEntry
 	}
 
 	if auto {
-		return allFiles(groups)
+		return allFiles(groups), false
 	}
 
 	fmt.Println("\n量化级别分组:")
@@ -257,14 +262,17 @@ func selectFiles(groups []QuantGroup, quantFilter string, auto bool) []FileEntry
 
 	var selected []FileEntry
 	for {
-		fmt.Print("请输入要下载的分组编号 (可多选, 逗号分隔; a=全部; q 退出): ")
+		fmt.Print("请输入要下载的分组编号 (可多选, 逗号分隔; a=全部; b=返回上一级; q 退出): ")
 		s := readLine()
 		if s == "q" || s == "quit" {
 			fmt.Println("已取消。")
 			os.Exit(0)
 		}
+		if strings.EqualFold(s, "b") || strings.EqualFold(s, "back") {
+			return nil, true
+		}
 		if strings.EqualFold(s, "a") || strings.EqualFold(s, "all") || strings.EqualFold(s, "全部") {
-			return allFiles(groups)
+			return allFiles(groups), false
 		}
 
 		bad := false
@@ -281,10 +289,191 @@ func selectFiles(groups []QuantGroup, quantFilter string, auto bool) []FileEntry
 			selected = append(selected, groups[n-1].Files...)
 		}
 		if !bad {
-			return selected
+			return selected, false
 		}
 		fmt.Println("输入无效, 请重新输入。")
 	}
+}
+
+// parseFileSpec 解析 -file 参数 (逗号分隔)。每个条目可以是:
+//   - 仓库内相对路径, 如 Q4_K_M/model-00001.gguf;
+//   - 内嵌仓库的完整路径: HF 仓库 ID 恒为 org/name 两段, 因此条目含 3 段及以上
+//     时前两段视为仓库, 其余为相对路径, 如
+//     ggml-org/X-GGUF/Q4_K_M/model-00001.gguf。
+//
+// 返回相对路径列表 (已去仓库前缀并规范化, 过滤空条目) 与出现过的内嵌仓库
+// (去重, 按首次出现顺序)。
+func parseFileSpec(spec string) (relPaths []string, repos []string) {
+	seenRepo := map[string]bool{}
+	for _, part := range strings.Split(spec, ",") {
+		p := normalizeRepoPath(part)
+		if p == "" {
+			continue
+		}
+		segs := strings.Split(p, "/")
+		if len(segs) >= 3 {
+			repo := segs[0] + "/" + segs[1]
+			relPaths = append(relPaths, strings.Join(segs[2:], "/"))
+			if !seenRepo[repo] {
+				seenRepo[repo] = true
+				repos = append(repos, repo)
+			}
+			continue
+		}
+		// 两段及以下按仓库内相对路径处理 (如 Q4_K_M/model.gguf),
+		// 仓库归属由 -repo / -model 搜索确定。
+		relPaths = append(relPaths, p)
+	}
+	return relPaths, repos
+}
+
+// matchFilesByPath 按仓库内相对路径挑选文件 (逗号分隔, 可多个), 用于 -file。
+// 匹配规则 (逐个请求路径):
+//  1. 精确匹配文件路径 (忽略首尾空白、"./" 前缀与前导 "/", 区分大小写);
+//  2. 无精确匹配时按基名 (文件名, 不区分大小写) 匹配: 唯一命中才采用,
+//     多个同名文件时报错列出候选 (避免误下载其他量化目录的同名分片);
+//  3. 仍无匹配则报错, 给出不区分大小写的子串候选帮助定位正确路径。
+//
+// 重复请求的路径会去重。
+func matchFilesByPath(files []FileEntry, spec string) ([]FileEntry, error) {
+	var matched []FileEntry
+	seen := map[string]bool{}
+	var problems []string
+
+	for _, part := range strings.Split(spec, ",") {
+		req := normalizeRepoPath(part)
+		if req == "" {
+			continue
+		}
+
+		// 1) 精确路径匹配
+		var found []FileEntry
+		for _, f := range files {
+			if f.Path == req {
+				found = append(found, f)
+			}
+		}
+
+		// 2) 基名匹配: 唯一命中才采用
+		if len(found) == 0 {
+			base := strings.ToLower(baseNameOf(req))
+			for _, f := range files {
+				if strings.ToLower(baseNameOf(f.Path)) == base {
+					found = append(found, f)
+				}
+			}
+			if len(found) > 1 {
+				problems = append(problems, fmt.Sprintf("%q 匹配到多个同名文件, 请用完整路径指定:\n%s",
+					req, indentLines(strings.Join(filePathsOf(found), "\n"))))
+				continue
+			}
+		}
+
+		// 3) 无匹配: 给出候选提示
+		if len(found) == 0 {
+			problems = append(problems, fileMatchProblem(req, files))
+			continue
+		}
+
+		for _, f := range found {
+			if !seen[f.Path] {
+				seen[f.Path] = true
+				matched = append(matched, f)
+			}
+		}
+	}
+
+	if len(problems) > 0 {
+		return nil, fmt.Errorf("文件匹配失败:\n%s", strings.Join(problems, "\n"))
+	}
+	if len(matched) == 0 {
+		return nil, fmt.Errorf("未指定有效文件路径")
+	}
+	return matched, nil
+}
+
+// maxSuggest 是匹配失败时候选/文件列表的最大提示条数。
+const maxSuggest = 50
+
+// normalizeRepoPath 规范化用户输入的文件路径: 去首尾空白、"./" 前缀与前导 "/"。
+func normalizeRepoPath(p string) string {
+	p = strings.TrimSpace(p)
+	for strings.HasPrefix(p, "./") {
+		p = p[2:]
+	}
+	return strings.TrimPrefix(p, "/")
+}
+
+// baseNameOf 返回路径的基名 (最后一个 "/" 之后的部分)。
+func baseNameOf(p string) string {
+	if i := strings.LastIndexByte(p, '/'); i >= 0 {
+		return p[i+1:]
+	}
+	return p
+}
+
+// filePathsOf 返回文件路径列表。
+func filePathsOf(files []FileEntry) []string {
+	paths := make([]string, 0, len(files))
+	for _, f := range files {
+		paths = append(paths, f.Path)
+	}
+	return paths
+}
+
+// indentLines 给 s 的每行加两个空格缩进, 用于报错信息中的候选列表。
+func indentLines(s string) string {
+	lines := strings.Split(strings.TrimSpace(s), "\n")
+	for i := range lines {
+		lines[i] = "  " + lines[i]
+	}
+	return strings.Join(lines, "\n")
+}
+
+// fileMatchProblem 生成文件路径无匹配时的报错信息: 优先给出不区分大小写的
+// 子串候选 (fileMatchCandidates); 无候选时列出仓库前 maxSuggest 个文件帮助定位。
+func fileMatchProblem(req string, files []FileEntry) string {
+	cands := fileMatchCandidates(req, files)
+
+	if len(cands) == 0 {
+		head := filePathsOf(files)
+		shown := len(head)
+		if shown > maxSuggest {
+			head = head[:maxSuggest]
+		}
+		msg := fmt.Sprintf("仓库中找不到文件 %q, 仓库文件列表 (前 %d 个):\n%s",
+			req, shown, indentLines(strings.Join(head, "\n")))
+		if n := len(files) - shown; n > 0 {
+			msg += fmt.Sprintf("\n  ... 另有 %d 个文件", n)
+		}
+		return msg
+	}
+
+	shown := len(cands)
+	if shown > maxSuggest {
+		cands = cands[:maxSuggest]
+	}
+	msg := fmt.Sprintf("仓库中找不到文件 %q, 相似文件:\n%s",
+		req, indentLines(strings.Join(cands, "\n")))
+	if n := shown - maxSuggest; n > 0 {
+		msg += fmt.Sprintf("\n  ... 另有 %d 个相似文件", n)
+	}
+	return msg
+}
+
+// fileMatchCandidates 返回 req 的不区分大小写子串候选文件路径:
+// 完整路径或基名包含 req (或 req 的基名) 即视为候选。
+func fileMatchCandidates(req string, files []FileEntry) []string {
+	low := strings.ToLower(req)
+	lowBase := strings.ToLower(baseNameOf(req))
+	var cands []string
+	for _, f := range files {
+		if strings.Contains(strings.ToLower(f.Path), low) ||
+			strings.Contains(strings.ToLower(baseNameOf(f.Path)), lowBase) {
+			cands = append(cands, f.Path)
+		}
+	}
+	return cands
 }
 
 func allFiles(groups []QuantGroup) []FileEntry {
